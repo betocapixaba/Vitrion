@@ -16,8 +16,10 @@ import {
   Search, Plus, Pencil, Trash2, Phone, MessageSquare, 
   MapPin, ShieldAlert, User, Mail, Eye, EyeOff, 
   Building, CheckCircle, X, RefreshCw, AlertTriangle,
-  Play, VideoOff, Tv, ArrowUp, ArrowDown, List, Grid
+  Play, VideoOff, Tv, ArrowUp, ArrowDown, List, Grid,
+  Image as ImageIcon, Upload, Link as LinkIcon
 } from 'lucide-react';
+import { compressImageFileToDataUrl, getLocalTodayYYYYMMDD } from '../lib/imageUtils';
 
 // Error monitoring based on firebase-integration skill
 enum OperationType {
@@ -116,6 +118,9 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
   const [cep, setCep] = useState(''); // CEP (ZIP Code)
   const [planId, setPlanId] = useState(''); // Associated plan selection
   const [vencimento, setVencimento] = useState(''); // Data de Vencimento
+  const [suspensionImageUrl, setSuspensionImageUrl] = useState(''); // Imagem padrão ao vencer
+  const [suspensionImageMethod, setSuspensionImageMethod] = useState<'file' | 'url'>('file');
+  const [isCompressingImage, setIsCompressingImage] = useState(false);
 
   const [plans, setPlans] = useState<any[]>([]); // Dynamic plans array
   const [screens, setScreens] = useState<any[]>([]); // Dynamic screens array for administrator TV overrides
@@ -390,6 +395,8 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
     setCep('');
     setPlanId('');
     setVencimento('');
+    setSuspensionImageUrl('');
+    setSuspensionImageMethod('file');
     setPhoneFormat('PT');
     setWhatsappFormat('PT');
     setErrorText('');
@@ -411,6 +418,8 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
     setCep(client.cep || '');
     setPlanId(client.planId || '');
     setVencimento(client.vencimento || '');
+    setSuspensionImageUrl(client.suspensionImageUrl || '');
+    setSuspensionImageMethod(client.suspensionImageUrl?.startsWith('http') ? 'url' : 'file');
     
     // Auto-detect phone / whatsapp formats
     const isPhoneEN = client.phone?.startsWith('+1') || (client.phone?.startsWith('(') && client.phone?.charAt(4) === ')');
@@ -422,6 +431,31 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
     setErrorText('');
     setSuccessText('');
     setIsModalOpen(true);
+  };
+
+  const handleSuspensionFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setErrorText('');
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setErrorText('Selecione um arquivo de imagem válido (PNG, JPG, WebP, etc.).');
+      e.target.value = '';
+      return;
+    }
+    setIsCompressingImage(true);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
+      if (dataUrl.length > 880 * 1024) {
+        setErrorText('Imagem muito grande mesmo após otimização. Use uma imagem menor ou informe uma URL.');
+      } else {
+        setSuspensionImageUrl(dataUrl);
+      }
+    } catch (err: any) {
+      setErrorText(err?.message || 'Erro ao carregar imagem.');
+    } finally {
+      setIsCompressingImage(false);
+      e.target.value = '';
+    }
   };
 
   const handleSaveClient = async (e: React.FormEvent) => {
@@ -459,7 +493,10 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
     const path = 'clients';
     const clientId = editingClient ? editingClient.id : `client_${Date.now()}`;
 
-    const clientPayload = {
+    const trimmedVencimento = vencimento.trim();
+    const isRenewedToFuture = Boolean(trimmedVencimento && trimmedVencimento > getLocalTodayYYYYMMDD());
+
+    const clientPayload: Record<string, any> = {
       establishmentName: establishmentName.trim(),
       phone: phone.trim(),
       whatsapp: whatsapp.trim(),
@@ -471,15 +508,33 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
       state: stateCode.trim().toUpperCase(),
       cep: cep.trim(),
       planId: planId,
-      vencimento: vencimento.trim(),
+      vencimento: trimmedVencimento,
+      suspensionImageUrl: suspensionImageUrl.trim(),
       updatedAt: serverTimestamp()
     };
+
+    if (editingClient && isRenewedToFuture) {
+      clientPayload.isSuspended = false;
+      clientPayload.dueDecision = null;
+      clientPayload.dueDecisionDate = '';
+    }
 
     try {
       if (editingClient) {
         // Safe update following Zero-Trust strict keys
         const docRef = doc(db, path, clientId);
         await updateDoc(docRef, clientPayload);
+
+        if (isRenewedToFuture) {
+          const clientScreens = screens.filter((s) => s.clientId === clientId && s.suspended);
+          for (const scr of clientScreens) {
+            await updateDoc(doc(db, 'screens', scr.id), {
+              suspended: false,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
         setSuccessText('Cliente atualizado com sucesso!');
         await logAdminAction(
           'UPDATE_CLIENT', 
@@ -917,9 +972,9 @@ const safeConfirm = (message: string): boolean => {
                           {pl ? (pl.price !== null ? `R$ ${pl.price.toFixed(2)}` : 'Em Aberto') : 'R$ 0,00'}
                           {pl ? ` (${pl.maxScreens} ${pl.maxScreens === 1 ? 'TV' : 'TVs'})` : ''}
                         </span>
-                        <div className="border-t border-slate-200/60 pt-1 mt-1 text-[9.5px] text-slate-500 flex justify-between select-none font-sans">
+                        <div className="border-t border-slate-200/60 pt-1 mt-1 text-[9.5px] text-slate-500 flex items-center justify-between gap-1 select-none font-sans">
                           <span className="text-slate-400 font-medium">📅 Venc.:</span>
-                          <span className="font-bold text-indigo-600 font-mono">
+                          <span className="font-bold text-indigo-600 font-mono flex items-center gap-1">
                             {(() => {
                               if (!client.vencimento) return 'Sem data';
                               const parts = client.vencimento.split('-');
@@ -928,8 +983,19 @@ const safeConfirm = (message: string): boolean => {
                               }
                               return client.vencimento;
                             })()}
+                            {client.isSuspended && (
+                              <span className="px-1 py-0.2 bg-rose-100 text-rose-700 border border-rose-200 rounded text-[8px] font-bold uppercase font-sans">
+                                Suspensa
+                              </span>
+                            )}
                           </span>
                         </div>
+                        {client.suspensionImageUrl && (
+                          <div className="pt-1 flex items-center gap-1.5 text-[9px] text-emerald-700 font-semibold">
+                            <ImageIcon className="w-3 h-3 text-emerald-600 shrink-0" />
+                            <span>Imagem de vencimento ativa</span>
+                          </div>
+                        )}
                       </div>
                     </td>
 
@@ -1490,6 +1556,96 @@ const safeConfirm = (message: string): boolean => {
                   <p className="text-[8.5px] text-slate-400 leading-normal pt-0.5">
                     Selecione a data de vencimento da assinatura do cliente para relatórios e controle de sinal.
                   </p>
+                </div>
+
+                {/* Default Due-Date / Suspension Image Config */}
+                <div className="space-y-2.5 mt-3 pt-3 border-t border-slate-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-indigo-500" />
+                      Imagem Padrão ao Vencer (Opcional)
+                    </label>
+                    {suspensionImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setSuspensionImageUrl('')}
+                        className="text-[10px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
+                      >
+                        Remover Imagem
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[9.5px] text-slate-500 leading-snug">
+                    Configure antes do vencimento: quando chegar a data de vencimento deste cliente, os monitores exibirão automaticamente esta imagem (até você liberar na caixa de diálogo).
+                  </p>
+
+                  <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSuspensionImageMethod('file')}
+                      className={`flex-1 py-1 text-[10px] font-bold rounded-md flex items-center justify-center gap-1 transition cursor-pointer ${
+                        suspensionImageMethod === 'file'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Upload className="w-3 h-3" />
+                      Enviar do Computador
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSuspensionImageMethod('url')}
+                      className={`flex-1 py-1 text-[10px] font-bold rounded-md flex items-center justify-center gap-1 transition cursor-pointer ${
+                        suspensionImageMethod === 'url'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <LinkIcon className="w-3 h-3" />
+                      Colar URL da Imagem
+                    </button>
+                  </div>
+
+                  {suspensionImageMethod === 'file' ? (
+                    <label className="flex items-center justify-center gap-2 border border-dashed border-indigo-300 hover:border-indigo-500 bg-white hover:bg-indigo-50/40 rounded-lg px-3 py-2.5 text-[11px] font-semibold text-indigo-700 cursor-pointer transition">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleSuspensionFileSelect}
+                        className="hidden"
+                      />
+                      {isCompressingImage ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Otimizando imagem...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{suspensionImageUrl ? 'Trocar Imagem Padrão' : 'Selecionar Imagem do Dispositivo'}</span>
+                        </>
+                      )}
+                    </label>
+                  ) : (
+                    <input
+                      type="url"
+                      value={suspensionImageUrl.startsWith('data:') ? '' : suspensionImageUrl}
+                      onChange={(e) => setSuspensionImageUrl(e.target.value)}
+                      placeholder="https://exemplo.com/aviso-cliente.jpg"
+                      className="w-full bg-white border border-slate-250 focus:border-indigo-500 rounded-lg px-3 py-2 text-xs text-slate-700 outline-none transition"
+                    />
+                  )}
+
+                  {suspensionImageUrl && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-950 overflow-hidden aspect-video max-h-36 flex items-center justify-center">
+                      <img
+                        src={suspensionImageUrl}
+                        alt="Imagem padrão de vencimento"
+                        className="w-full h-full object-contain"
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
 

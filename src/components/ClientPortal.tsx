@@ -1373,6 +1373,19 @@ const safeConfirm = (message: string): boolean => {
       </div>
 
       <div className="p-6 md:p-8 space-y-8">
+        {/* Suspension notice when admin suspended exhibition on due date */}
+        {currentClient.isSuspended && (
+          <div className="p-4 bg-rose-500/15 border border-rose-500/30 text-rose-200 rounded-xl text-xs flex items-start gap-3 animate-fade-in shadow-md">
+            <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <strong className="block text-rose-100">Exibição das TVs Suspensa por Vencimento</strong>
+              <p className="text-rose-200/90 leading-relaxed">
+                A exibição das suas Smart TVs foi temporariamente suspensa pela administração na data de vencimento. Entre em contato com o suporte para reativar a programação.
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Status Alerts Feedback */}
         {errorMsg && (
           <div className="p-4 bg-red-500/10 border border-red-500/20 text-red-200 rounded-xl text-xs flex items-center gap-2.5 animate-fade-in shadow-md">

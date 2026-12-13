@@ -71,11 +71,14 @@ export interface Screen {
   updatedAt: any; // Firestore Timestamp
   schedule?: WeeklySchedule;
   deviceTime?: number; // Device local epoch time in ms
+  suspended?: boolean; // Suspended by admin due to billing due date
+  suspensionImageUrl?: string; // Image displayed on TV when suspended
 }
 
 export interface Client {
   id: string; // Unique id
   establishmentName: string; // Nome do Estabelecimento
+  name?: string; // Responsável
   phone: string; // Telefone
   whatsapp: string; // Outro telefone de WhatsApp
   username: string; // Usuário
@@ -86,7 +89,12 @@ export interface Client {
   state: string; // Estado
   cep?: string; // CEP (ZIP Code)
   planId?: string; // Reference to the active Pricing Plan ID
-  vencimento?: string; // Expiration Date (e.g., DD/MM/AAAA)
+  vencimento?: string; // Expiration Date (e.g., YYYY-MM-DD)
+  dueDecision?: 'keep' | 'suspended' | null; // Decision made when due date arrived
+  dueDecisionDate?: string; // The vencimento date (YYYY-MM-DD) for which the decision was made
+  isSuspended?: boolean; // Whether the client's TVs are currently suspended
+  suspensionImageUrl?: string; // Image displayed on client TVs when suspended
+  autoShowOnDueDate?: boolean; // Automatically display suspensionImageUrl when vencimento arrives
   ownerId: string; // Which admin created this client
   orderIndex?: number; // Sorting sort sequence order for rows
   createdAt: any; // Firestore Timestamp
