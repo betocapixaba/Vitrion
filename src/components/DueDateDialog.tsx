@@ -18,7 +18,7 @@ import {
   ArrowLeft,
   Trash2,
 } from 'lucide-react';
-import { compressImageFileToDataUrl } from '../lib/imageUtils';
+import { compressImageFileToDataUrl, normalizeDateToYYYYMMDD } from '../lib/imageUtils';
 
 interface DueDateDialogProps {
   isOpen: boolean;
@@ -40,16 +40,18 @@ type SuspendTarget =
   | { mode: 'all' };
 
 function formatDateBR(dateStr?: string): string {
-  if (!dateStr) return 'Sem data';
-  const parts = dateStr.split('-');
+  const norm = normalizeDateToYYYYMMDD(dateStr);
+  if (!norm) return dateStr || 'Sem data';
+  const parts = norm.split('-');
   if (parts.length === 3) {
     return `${parts[2]}/${parts[1]}/${parts[0]}`;
   }
-  return dateStr;
+  return dateStr || 'Sem data';
 }
 
 function getDaysDiffLabel(vencimento: string, todayStr: string): { label: string; isToday: boolean } {
-  const [vy, vm, vd] = vencimento.split('-').map(Number);
+  const norm = normalizeDateToYYYYMMDD(vencimento) || vencimento;
+  const [vy, vm, vd] = norm.split('-').map(Number);
   const [ty, tm, td] = todayStr.split('-').map(Number);
   const vDate = new Date(vy, (vm || 1) - 1, vd || 1);
   const tDate = new Date(ty, (tm || 1) - 1, td || 1);
@@ -106,13 +108,21 @@ export default function DueDateDialog({
 
   if (!isOpen || dueClients.length === 0) return null;
 
-  const pendingClients = dueClients.filter((c) => c.dueDecisionDate !== c.vencimento && !c.isSuspended);
-  const keptClients = dueClients.filter(
-    (c) => c.dueDecisionDate === c.vencimento && c.dueDecision === 'keep' && !c.isSuspended
-  );
-  const suspendedClients = dueClients.filter(
-    (c) => c.isSuspended || (c.dueDecisionDate === c.vencimento && c.dueDecision === 'suspended')
-  );
+  const pendingClients = dueClients.filter((c) => {
+    const nv = normalizeDateToYYYYMMDD(c.vencimento);
+    const nd = normalizeDateToYYYYMMDD(c.dueDecisionDate);
+    return nd !== nv && !c.isSuspended;
+  });
+  const keptClients = dueClients.filter((c) => {
+    const nv = normalizeDateToYYYYMMDD(c.vencimento);
+    const nd = normalizeDateToYYYYMMDD(c.dueDecisionDate);
+    return nd === nv && c.dueDecision === 'keep' && !c.isSuspended;
+  });
+  const suspendedClients = dueClients.filter((c) => {
+    const nv = normalizeDateToYYYYMMDD(c.vencimento);
+    const nd = normalizeDateToYYYYMMDD(c.dueDecisionDate);
+    return c.isSuspended || (nd === nv && c.dueDecision === 'suspended');
+  });
 
   const openSuspendImagePicker = (target: SuspendTarget) => {
     setImageError('');
@@ -183,12 +193,20 @@ export default function DueDateDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 font-sans"
+      className="fixed inset-0 z-[100] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 font-sans"
       role="dialog"
       aria-modal="true"
       aria-labelledby="due-date-dialog-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
-      <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+      <div
+        className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-indigo-950 px-6 py-5 text-white flex items-start justify-between gap-4 border-b border-slate-800 shrink-0">
           <div className="flex items-start gap-3.5">
@@ -233,7 +251,11 @@ export default function DueDateDialog({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onClose();
+            }}
             className="p-1.5 text-slate-400 hover:text-white hover:bg-white/10 rounded-lg transition cursor-pointer shrink-0"
             title="Fechar caixa de diálogo"
           >
@@ -243,7 +265,7 @@ export default function DueDateDialog({
 
         {suspendTarget ? (
           /* SUSPENSION IMAGE PICKER VIEW */
-          <div className="p-6 overflow-y-auto space-y-5 flex-1">
+          <div className="p-6 overflow-y-auto space-y-5 flex-1 min-h-0">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -458,10 +480,12 @@ export default function DueDateDialog({
             </div>
 
             {/* Client List */}
-            <div className="p-6 overflow-y-auto space-y-3.5 flex-1">
+            <div className="p-6 overflow-y-auto space-y-3.5 flex-1 min-h-0">
               {dueClients.map((client) => {
                 const clientScreens = screens.filter((s) => s.clientId === client.id);
-                const isDecidedForThisDate = client.dueDecisionDate === client.vencimento;
+                const isDecidedForThisDate =
+                  normalizeDateToYYYYMMDD(client.dueDecisionDate) ===
+                  normalizeDateToYYYYMMDD(client.vencimento);
                 const isSuspended = Boolean(client.isSuspended);
                 const isKept = isDecidedForThisDate && client.dueDecision === 'keep' && !isSuspended;
                 const isPending = !isDecidedForThisDate && !isSuspended;
@@ -624,8 +648,12 @@ export default function DueDateDialog({
           </span>
           <button
             type="button"
-            onClick={onClose}
-            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-bold transition cursor-pointer"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onClose();
+            }}
+            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-bold transition cursor-pointer shrink-0"
           >
             Fechar / Decidir Depois
           </button>

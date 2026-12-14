@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { doc, onSnapshot, updateDoc, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { getLocalTodayYYYYMMDD } from '../lib/imageUtils';
+import { getLocalTodayYYYYMMDD, normalizeDateToYYYYMMDD } from '../lib/imageUtils';
 import { Screen, Playlist, Asset, PlaylistItem } from '../types';
 import { VitrionLogo } from './VitrionLogo';
 import { 
@@ -270,6 +270,7 @@ export default function TVPlayer() {
   const [clientDueDecisionDate, setClientDueDecisionDate] = useState('');
   const [tvTodayStr, setTvTodayStr] = useState<string>(() => getLocalTodayYYYYMMDD());
   const [globalSuspensionImageUrl, setGlobalSuspensionImageUrl] = useState('');
+  const [suspensionImgError, setSuspensionImgError] = useState(false);
   const [activePlaylistDoc, setActivePlaylistDoc] = useState<any>(null);
   const [isOffBySchedule, setIsOffBySchedule] = useState(false);
 
@@ -282,16 +283,21 @@ export default function TVPlayer() {
     return () => clearInterval(id);
   }, []);
 
+  const normalizedVencimento = normalizeDateToYYYYMMDD(clientVencimento);
+  const normalizedDueDecisionDate = normalizeDateToYYYYMMDD(clientDueDecisionDate);
   const isClientDueWithImage = Boolean(
-    clientVencimento &&
-    /^\d{4}-\d{2}-\d{2}$/.test(clientVencimento) &&
-    clientVencimento <= tvTodayStr &&
+    normalizedVencimento &&
+    normalizedVencimento <= tvTodayStr &&
     clientSuspensionImageUrl &&
-    !(clientDueDecision === 'keep' && clientDueDecisionDate === clientVencimento)
+    !(clientDueDecision === 'keep' && normalizedDueDecisionDate === normalizedVencimento)
   );
   const isExhibitionSuspended = Boolean(screenDoc?.suspended || clientIsSuspended || isClientDueWithImage);
   const activeSuspensionImage =
-    screenDoc?.suspensionImageUrl || clientSuspensionImageUrl || globalSuspensionImageUrl || '';
+    clientSuspensionImageUrl || screenDoc?.suspensionImageUrl || globalSuspensionImageUrl || '';
+
+  useEffect(() => {
+    setSuspensionImgError(false);
+  }, [activeSuspensionImage]);
 
   useEffect(() => {
     const checkSchedule = () => {
@@ -1270,7 +1276,7 @@ export default function TVPlayer() {
         className="pointer-events-none absolute w-px h-px opacity-[0.01]"
         style={{ left: '-10px', top: '-10px', width: '1px', height: '1px' }}
       />
-      {isOffBySchedule && (
+      {isOffBySchedule && !isExhibitionSuspended && (
         <div 
           className="absolute inset-0 bg-black z-50 animate-fade-in" 
           id="tv-player-schedule-black-screen"
@@ -1287,12 +1293,13 @@ export default function TVPlayer() {
             exit={{ opacity: 0 }}
             className="absolute inset-0 bg-black flex flex-col items-center justify-center text-center select-none z-40"
           >
-            {activeSuspensionImage ? (
+            {activeSuspensionImage && !suspensionImgError ? (
               <img
                 src={activeSuspensionImage}
                 alt="Aviso de exibição suspensa"
                 className="w-full h-full object-contain bg-black"
                 referrerPolicy="no-referrer"
+                onError={() => setSuspensionImgError(true)}
               />
             ) : (
               <div className="space-y-4 flex flex-col items-center max-w-md p-8">

@@ -19,6 +19,7 @@ import DueDateDialog from './components/DueDateDialog';
 import { VitrionLogo } from './components/VitrionLogo';
 // @ts-ignore
 import vitrionLogoOficial from './assets/images/vitrion_logo_oficial.png';
+import { getLocalTodayYYYYMMDD, normalizeDateToYYYYMMDD } from './lib/imageUtils';
 import { Client, Screen } from './types';
 import { 
   Tv, Layers, LogOut, ShieldCheck, HelpCircle, Eye,
@@ -26,14 +27,6 @@ import {
   Menu, Info, ExternalLink, Monitor, Key, User as UserIcon,
   ShieldAlert, Sparkles, EyeOff, DollarSign, CalendarClock
 } from 'lucide-react';
-
-function getLocalTodayYYYYMMDD(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
 
 export default function App() {
   const [user, setUser] = useState<User | null>(() => {
@@ -77,7 +70,16 @@ export default function App() {
   const [adminClients, setAdminClients] = useState<Client[]>([]);
   const [todayStr, setTodayStr] = useState<string>(() => getLocalTodayYYYYMMDD());
   const [isDueDialogOpen, setIsDueDialogOpen] = useState(false);
-  const [lastPromptedDueSignature, setLastPromptedDueSignature] = useState('');
+  const [lastPromptedDueSignature, setLastPromptedDueSignature] = useState(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return sessionStorage.getItem('vitrion_dismissed_due_sig') || '';
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  });
   const [processingDueClientId, setProcessingDueClientId] = useState<string | null>(null);
   const [defaultSuspensionImageUrl, setDefaultSuspensionImageUrl] = useState('');
 
@@ -97,7 +99,6 @@ export default function App() {
       setAdminClients([]);
       setDefaultSuspensionImageUrl('');
       setIsDueDialogOpen(false);
-      setLastPromptedDueSignature('');
       return;
     }
 
@@ -170,25 +171,29 @@ export default function App() {
   // Compute clients that reached or passed their due date
   const dueClients = React.useMemo(() => {
     return adminClients.filter((client) => {
-      if (!client.vencimento || !/^\d{4}-\d{2}-\d{2}$/.test(client.vencimento)) return false;
-      return client.vencimento <= todayStr;
+      const normVenc = normalizeDateToYYYYMMDD(client.vencimento);
+      if (!normVenc) return false;
+      return normVenc <= todayStr;
     });
   }, [adminClients, todayStr]);
 
   const pendingDueClients = React.useMemo(() => {
-    return dueClients.filter(
-      (client) => client.dueDecisionDate !== client.vencimento && !client.isSuspended
-    );
+    return dueClients.filter((client) => {
+      const normVenc = normalizeDateToYYYYMMDD(client.vencimento);
+      const normDecisionDate = normalizeDateToYYYYMMDD(client.dueDecisionDate);
+      return normDecisionDate !== normVenc && !client.isSuspended;
+    });
   }, [dueClients]);
 
 
   const handleKeepExhibition = async (client: Client) => {
     setProcessingDueClientId(client.id);
     try {
+      const normVenc = normalizeDateToYYYYMMDD(client.vencimento) || todayStr;
       const batch = writeBatch(db);
       batch.update(doc(db, 'clients', client.id), {
         dueDecision: 'keep',
-        dueDecisionDate: client.vencimento || todayStr,
+        dueDecisionDate: normVenc,
         isSuspended: false,
         updatedAt: serverTimestamp(),
       });
@@ -217,10 +222,11 @@ export default function App() {
   const handleSuspendExhibition = async (client: Client, suspensionImageUrl: string) => {
     setProcessingDueClientId(client.id);
     try {
+      const normVenc = normalizeDateToYYYYMMDD(client.vencimento) || todayStr;
       const batch = writeBatch(db);
       batch.update(doc(db, 'clients', client.id), {
         dueDecision: 'suspended',
-        dueDecisionDate: client.vencimento || todayStr,
+        dueDecisionDate: normVenc,
         isSuspended: true,
         suspensionImageUrl,
         updatedAt: serverTimestamp(),
@@ -262,7 +268,8 @@ export default function App() {
   const handleRenewOneMonth = async (client: Client) => {
     setProcessingDueClientId(client.id);
     try {
-      const baseStr = client.vencimento && client.vencimento > todayStr ? client.vencimento : todayStr;
+      const normVenc = normalizeDateToYYYYMMDD(client.vencimento);
+      const baseStr = normVenc && normVenc > todayStr ? normVenc : todayStr;
       const [y, m, d] = baseStr.split('-').map(Number);
       const nextMonthIdx = (m || 1); // 0-indexed next month = current 1-indexed month
       const targetYear = y + Math.floor(nextMonthIdx / 12);
@@ -307,9 +314,10 @@ export default function App() {
     try {
       const batch = writeBatch(db);
       for (const client of pendingDueClients) {
+        const normVenc = normalizeDateToYYYYMMDD(client.vencimento) || todayStr;
         batch.update(doc(db, 'clients', client.id), {
           dueDecision: 'keep',
-          dueDecisionDate: client.vencimento || todayStr,
+          dueDecisionDate: normVenc,
           isSuspended: false,
           updatedAt: serverTimestamp(),
         });
@@ -340,9 +348,10 @@ export default function App() {
     try {
       const batch = writeBatch(db);
       for (const client of pendingDueClients) {
+        const normVenc = normalizeDateToYYYYMMDD(client.vencimento) || todayStr;
         batch.update(doc(db, 'clients', client.id), {
           dueDecision: 'suspended',
-          dueDecisionDate: client.vencimento || todayStr,
+          dueDecisionDate: normVenc,
           isSuspended: true,
           suspensionImageUrl,
           updatedAt: serverTimestamp(),
@@ -418,21 +427,44 @@ export default function App() {
     return null;
   });
 
+  const pendingDueSignature = React.useMemo(() => {
+    return pendingDueClients
+      .map((c) => `${c.id}:${normalizeDateToYYYYMMDD(c.vencimento) || c.vencimento}`)
+      .sort()
+      .join('|');
+  }, [pendingDueClients]);
+
+  const handleCloseDueDialog = React.useCallback(() => {
+    setIsDueDialogOpen(false);
+    if (pendingDueSignature) {
+      setLastPromptedDueSignature(pendingDueSignature);
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.setItem('vitrion_dismissed_due_sig', pendingDueSignature);
+        } catch {
+          // ignore storage errors
+        }
+      }
+    }
+  }, [pendingDueSignature]);
+
   // Automatically open DueDateDialog when new pending due clients appear for the logged-in admin
   useEffect(() => {
     if (!user || loggedClient || appMode !== 'admin') return;
-    if (pendingDueClients.length === 0) return;
+    if (!pendingDueSignature) return;
 
-    const sig = pendingDueClients
-      .map((c) => `${c.id}:${c.vencimento}`)
-      .sort()
-      .join('|');
-
-    if (sig && sig !== lastPromptedDueSignature) {
-      setLastPromptedDueSignature(sig);
+    if (pendingDueSignature !== lastPromptedDueSignature) {
+      setLastPromptedDueSignature(pendingDueSignature);
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.setItem('vitrion_dismissed_due_sig', pendingDueSignature);
+        } catch {
+          // ignore storage errors
+        }
+      }
       setIsDueDialogOpen(true);
     }
-  }, [user, loggedClient, appMode, pendingDueClients, lastPromptedDueSignature]);
+  }, [user, loggedClient, appMode, pendingDueSignature, lastPromptedDueSignature]);
 
   const [loginTab, setLoginTab] = useState<'client' | 'admin' | 'pair'>('client');
   const [pairingCodeParam, setPairingCodeParam] = useState('');
@@ -665,7 +697,13 @@ export default function App() {
       setUser(null);
       if (typeof window !== 'undefined') {
         localStorage.removeItem('vitrion_active_admin');
+        try {
+          sessionStorage.removeItem('vitrion_dismissed_due_sig');
+        } catch {
+          // ignore storage errors
+        }
       }
+      setLastPromptedDueSignature('');
       await signOut(auth);
       setAppMode('admin');
     } catch (err) {
@@ -1697,7 +1735,7 @@ export default function App() {
       {/* Due Date Expiration Control Dialog */}
       <DueDateDialog
         isOpen={isDueDialogOpen}
-        onClose={() => setIsDueDialogOpen(false)}
+        onClose={handleCloseDueDialog}
         dueClients={dueClients}
         screens={adminScreens}
         todayStr={todayStr}

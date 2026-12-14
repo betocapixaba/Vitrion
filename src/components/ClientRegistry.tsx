@@ -19,7 +19,7 @@ import {
   Play, VideoOff, Tv, ArrowUp, ArrowDown, List, Grid,
   Image as ImageIcon, Upload, Link as LinkIcon
 } from 'lucide-react';
-import { compressImageFileToDataUrl, getLocalTodayYYYYMMDD } from '../lib/imageUtils';
+import { compressImageFileToDataUrl, getLocalTodayYYYYMMDD, normalizeDateToYYYYMMDD } from '../lib/imageUtils';
 
 // Error monitoring based on firebase-integration skill
 enum OperationType {
@@ -417,7 +417,7 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
     setStateCode(client.state);
     setCep(client.cep || '');
     setPlanId(client.planId || '');
-    setVencimento(client.vencimento || '');
+    setVencimento(normalizeDateToYYYYMMDD(client.vencimento) || client.vencimento || '');
     setSuspensionImageUrl(client.suspensionImageUrl || '');
     setSuspensionImageMethod(client.suspensionImageUrl?.startsWith('http') ? 'url' : 'file');
     
@@ -493,8 +493,20 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
     const path = 'clients';
     const clientId = editingClient ? editingClient.id : `client_${Date.now()}`;
 
-    const trimmedVencimento = vencimento.trim();
-    const isRenewedToFuture = Boolean(trimmedVencimento && trimmedVencimento > getLocalTodayYYYYMMDD());
+    const rawVencimento = vencimento.trim();
+    const trimmedVencimento = normalizeDateToYYYYMMDD(rawVencimento) || rawVencimento;
+    const todayStr = getLocalTodayYYYYMMDD();
+    const isRenewedToFuture = Boolean(trimmedVencimento && trimmedVencimento > todayStr);
+    const nextSuspensionImg = suspensionImageUrl.trim();
+    const prevVencimento = editingClient
+      ? normalizeDateToYYYYMMDD(editingClient.vencimento) || (editingClient.vencimento || '').trim()
+      : '';
+    const vencimentoChanged = Boolean(editingClient && trimmedVencimento !== prevVencimento);
+    const imageChangedToActive = Boolean(
+      editingClient &&
+      nextSuspensionImg &&
+      nextSuspensionImg !== (editingClient.suspensionImageUrl || '').trim()
+    );
 
     const clientPayload: Record<string, any> = {
       establishmentName: establishmentName.trim(),
@@ -509,14 +521,16 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
       cep: cep.trim(),
       planId: planId,
       vencimento: trimmedVencimento,
-      suspensionImageUrl: suspensionImageUrl.trim(),
+      suspensionImageUrl: nextSuspensionImg,
       updatedAt: serverTimestamp()
     };
 
-    if (editingClient && isRenewedToFuture) {
-      clientPayload.isSuspended = false;
+    if (editingClient && (isRenewedToFuture || vencimentoChanged || imageChangedToActive)) {
       clientPayload.dueDecision = null;
       clientPayload.dueDecisionDate = '';
+    }
+    if (editingClient && isRenewedToFuture) {
+      clientPayload.isSuspended = false;
     }
 
     try {
@@ -525,14 +539,16 @@ export default function ClientRegistry({ onImpersonate }: ClientRegistryProps) {
         const docRef = doc(db, path, clientId);
         await updateDoc(docRef, clientPayload);
 
-        if (isRenewedToFuture) {
-          const clientScreens = screens.filter((s) => s.clientId === clientId && s.suspended);
-          for (const scr of clientScreens) {
-            await updateDoc(doc(db, 'screens', scr.id), {
-              suspended: false,
-              updatedAt: serverTimestamp(),
-            });
+        const clientScreens = screens.filter((s) => s.clientId === clientId);
+        for (const scr of clientScreens) {
+          const screenUpdates: Record<string, any> = {
+            suspensionImageUrl: nextSuspensionImg,
+            updatedAt: serverTimestamp(),
+          };
+          if (isRenewedToFuture && scr.suspended) {
+            screenUpdates.suspended = false;
           }
+          await updateDoc(doc(db, 'screens', scr.id), screenUpdates);
         }
 
         setSuccessText('Cliente atualizado com sucesso!');

@@ -11,6 +11,30 @@ export function getLocalTodayYYYYMMDD(): string {
 }
 
 /**
+ * Normalizes a date string (YYYY-MM-DD, ISO prefix, or DD/MM/YYYY) into YYYY-MM-DD.
+ * Returns empty string if input cannot be parsed as a valid date.
+ */
+export function normalizeDateToYYYYMMDD(dateStr?: string | null): string {
+  if (!dateStr) return '';
+  const trimmed = String(dateStr).trim();
+  if (!trimmed) return '';
+
+  // Match YYYY-MM-DD or ISO YYYY-MM-DDTHH:mm...
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  }
+
+  // Match DD/MM/YYYY
+  const brMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (brMatch) {
+    return `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`;
+  }
+
+  return '';
+}
+
+/**
  * Compresses local images client-side when necessary so the Base64 payload
  * fits safely inside Firestore's 1MB document limit.
  */

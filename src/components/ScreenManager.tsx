@@ -52,7 +52,7 @@ import {
   Upload,
   Link as LinkIcon,
 } from "lucide-react";
-import { compressImageFileToDataUrl, getLocalTodayYYYYMMDD } from "../lib/imageUtils";
+import { compressImageFileToDataUrl, getLocalTodayYYYYMMDD, normalizeDateToYYYYMMDD } from "../lib/imageUtils";
 
 function getBrasiliaTimeParts(): { dayIndex: number; timeStr: string } {
   try {
@@ -298,6 +298,8 @@ export default function ScreenManager() {
             pairedAt: d.pairedAt,
             ownerId: d.ownerId || "",
             clientId: d.clientId || "",
+            suspended: Boolean(d.suspended),
+            suspensionImageUrl: d.suspensionImageUrl || "",
             createdAt: d.createdAt,
             updatedAt: d.updatedAt,
             deviceTime: d.deviceTime,
@@ -927,10 +929,17 @@ const safeConfirm = (message: string): boolean => {
     e.preventDefault();
     if (!editingClient) return;
     try {
-      const trimmedVencimento = editClientVencimento.trim();
+      const rawVencimento = editClientVencimento.trim();
+      const trimmedVencimento = normalizeDateToYYYYMMDD(rawVencimento) || rawVencimento;
+      const todayStr = getLocalTodayYYYYMMDD();
       const isRenewedToFuture = Boolean(
-        trimmedVencimento && trimmedVencimento > getLocalTodayYYYYMMDD(),
+        trimmedVencimento && trimmedVencimento > todayStr,
       );
+      const nextSuspensionImg = editClientSuspensionImageUrl.trim();
+      const prevVencimento = normalizeDateToYYYYMMDD(editingClient.vencimento) || (editingClient.vencimento || "").trim();
+      const vencimentoChanged = trimmedVencimento !== prevVencimento;
+      const imageChangedToActive = Boolean(nextSuspensionImg && nextSuspensionImg !== (editingClient.suspensionImageUrl || "").trim());
+
       const ref = doc(db, "clients", editingClient.id);
       const payload: Record<string, any> = {
         establishmentName: editClientEstName.trim(),
@@ -940,28 +949,32 @@ const safeConfirm = (message: string): boolean => {
         state: editClientState.trim().toUpperCase(),
         planId: editClientPlanId,
         vencimento: trimmedVencimento,
-        suspensionImageUrl: editClientSuspensionImageUrl.trim(),
+        suspensionImageUrl: nextSuspensionImg,
         updatedAt: serverTimestamp(),
       };
 
-      if (isRenewedToFuture) {
-        payload.isSuspended = false;
+      if (isRenewedToFuture || vencimentoChanged || imageChangedToActive) {
         payload.dueDecision = null;
         payload.dueDecisionDate = "";
+      }
+      if (isRenewedToFuture) {
+        payload.isSuspended = false;
       }
 
       await updateDoc(ref, payload);
 
-      if (isRenewedToFuture) {
-        const clientScreens = screens.filter(
-          (s) => s.clientId === editingClient.id && s.suspended,
-        );
-        for (const scr of clientScreens) {
-          await updateDoc(doc(db, "screens", scr.id), {
-            suspended: false,
-            updatedAt: serverTimestamp(),
-          });
+      const clientScreens = screens.filter(
+        (s) => s.clientId === editingClient.id,
+      );
+      for (const scr of clientScreens) {
+        const screenUpdates: Record<string, any> = {
+          suspensionImageUrl: nextSuspensionImg,
+          updatedAt: serverTimestamp(),
+        };
+        if (isRenewedToFuture && scr.suspended) {
+          screenUpdates.suspended = false;
         }
+        await updateDoc(doc(db, "screens", scr.id), screenUpdates);
       }
 
       setSuccessMsg(
@@ -2231,7 +2244,9 @@ const safeConfirm = (message: string): boolean => {
                                     setEditClientState(client.state || "");
                                     setEditClientPlanId(client.planId || "");
                                     setEditClientVencimento(
-                                      client.vencimento || "",
+                                      normalizeDateToYYYYMMDD(client.vencimento) ||
+                                        client.vencimento ||
+                                        "",
                                     );
                                     setEditClientSuspensionImageUrl(client.suspensionImageUrl || "");
 setEditClientImageMethod(client.suspensionImageUrl?.startsWith("http") ? "url" : "file");
@@ -2731,13 +2746,39 @@ setIsEditClientModalOpen(true);
               );
               if (!pairedScreen) return null;
 
+              const pairedClient = clients.find(
+                (c) => c.id === pairedScreen.clientId,
+              );
+              const normVenc = normalizeDateToYYYYMMDD(pairedClient?.vencimento);
+              const normDecisionDate = normalizeDateToYYYYMMDD(
+                pairedClient?.dueDecisionDate,
+              );
+              const isClientDueWithImg = Boolean(
+                normVenc &&
+                  normVenc <= getLocalTodayYYYYMMDD() &&
+                  pairedClient?.suspensionImageUrl &&
+                  !(
+                    pairedClient?.dueDecision === "keep" &&
+                    normDecisionDate === normVenc
+                  ),
+              );
+              const isPreviewSuspended = Boolean(
+                pairedScreen.suspended ||
+                  pairedClient?.isSuspended ||
+                  isClientDueWithImg,
+              );
+              const previewSuspensionImg =
+                pairedClient?.suspensionImageUrl ||
+                pairedScreen.suspensionImageUrl ||
+                "";
+
               return (
                 <div className="space-y-4">
                   {/* Outer Frame styled like a thin bezel premium TV display */}
                   <div className="w-full relative bg-slate-950 rounded-lg p-2 border border-slate-800 shadow-lg flex flex-col justify-between">
                     <div className="w-full aspect-video rounded bg-black overflow-hidden relative flex flex-col items-center justify-center border border-slate-900 shadow-inner">
                       {/* Active Scheduled Timer Overrides with Black Screen */}
-                      {isScheduledOff(pairedScreen) && (
+                      {isScheduledOff(pairedScreen) && !isPreviewSuspended && (
                         <div className="absolute inset-0 bg-slate-950 z-50 flex flex-col items-center justify-center text-center p-4 select-none animate-fade-in">
                           <Clock className="w-5 h-5 text-indigo-400 animate-pulse mb-1 shrink-0" />
                           <span className="text-[9px] uppercase font-extrabold text-indigo-400 tracking-wider font-mono">
@@ -2751,7 +2792,27 @@ setIsEditClientModalOpen(true);
                       )}
 
                       {/* Interactive Player Renderer depending on active states */}
-                      {pairedScreen.contentType === "standby" ? (
+                      {isPreviewSuspended ? (
+                        <div className="w-full h-full bg-black flex flex-col items-center justify-center text-center select-none animate-fade-in">
+                          {previewSuspensionImg ? (
+                            <img
+                              src={previewSuspensionImg}
+                              alt="Imagem padrão ao vencer"
+                              className="w-full h-full object-contain bg-black"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <div className="p-4 flex flex-col items-center space-y-1">
+                              <span className="text-[9px] uppercase font-bold text-rose-400 tracking-wider font-mono">
+                                Exibição Suspensa
+                              </span>
+                              <span className="text-[8px] text-slate-400 leading-tight max-w-xs">
+                                Tela suspensa por vencimento.
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      ) : pairedScreen.contentType === "standby" ? (
                         <div className="w-full h-full bg-[#05060c] flex flex-col items-center justify-center text-center p-4 select-none animate-fade-in">
                           <Tv className="w-5 h-5 text-amber-500 animate-pulse mb-1 shrink-0" />
                           <span className="text-[9px] uppercase font-bold text-amber-500 tracking-wider font-mono">
