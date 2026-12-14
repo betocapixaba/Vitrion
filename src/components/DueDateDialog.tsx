@@ -193,20 +193,12 @@ export default function DueDateDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 font-sans"
+      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 font-sans"
       role="dialog"
       aria-modal="true"
       aria-labelledby="due-date-dialog-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
     >
-      <div
-        className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
         <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-indigo-950 px-6 py-5 text-white flex items-start justify-between gap-4 border-b border-slate-800 shrink-0">
           <div className="flex items-start gap-3.5">
@@ -251,11 +243,7 @@ export default function DueDateDialog({
           </div>
           <button
             type="button"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onClose();
-            }}
+            onClick={onClose}
             className="p-1.5 text-slate-400 hover:text-white hover:bg-white/10 rounded-lg transition cursor-pointer shrink-0"
             title="Fechar caixa de diálogo"
           >
@@ -265,7 +253,7 @@ export default function DueDateDialog({
 
         {suspendTarget ? (
           /* SUSPENSION IMAGE PICKER VIEW */
-          <div className="p-6 overflow-y-auto space-y-5 flex-1 min-h-0">
+          <div className="p-6 overflow-y-auto space-y-5 flex-1">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -480,7 +468,7 @@ export default function DueDateDialog({
             </div>
 
             {/* Client List */}
-            <div className="p-6 overflow-y-auto space-y-3.5 flex-1 min-h-0">
+            <div className="p-6 overflow-y-auto space-y-3.5 flex-1">
               {dueClients.map((client) => {
                 const clientScreens = screens.filter((s) => s.clientId === client.id);
                 const isDecidedForThisDate =
@@ -648,12 +636,8 @@ export default function DueDateDialog({
           </span>
           <button
             type="button"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onClose();
-            }}
-            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-bold transition cursor-pointer shrink-0"
+            onClick={onClose}
+            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-bold transition cursor-pointer"
           >
             Fechar / Decidir Depois
           </button>

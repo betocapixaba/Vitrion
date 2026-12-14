@@ -70,16 +70,7 @@ export default function App() {
   const [adminClients, setAdminClients] = useState<Client[]>([]);
   const [todayStr, setTodayStr] = useState<string>(() => getLocalTodayYYYYMMDD());
   const [isDueDialogOpen, setIsDueDialogOpen] = useState(false);
-  const [lastPromptedDueSignature, setLastPromptedDueSignature] = useState(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        return sessionStorage.getItem('vitrion_dismissed_due_sig') || '';
-      } catch {
-        return '';
-      }
-    }
-    return '';
-  });
+  const [lastPromptedDueSignature, setLastPromptedDueSignature] = useState('');
   const [processingDueClientId, setProcessingDueClientId] = useState<string | null>(null);
   const [defaultSuspensionImageUrl, setDefaultSuspensionImageUrl] = useState('');
 
@@ -99,6 +90,7 @@ export default function App() {
       setAdminClients([]);
       setDefaultSuspensionImageUrl('');
       setIsDueDialogOpen(false);
+      setLastPromptedDueSignature('');
       return;
     }
 
@@ -427,44 +419,21 @@ export default function App() {
     return null;
   });
 
-  const pendingDueSignature = React.useMemo(() => {
-    return pendingDueClients
-      .map((c) => `${c.id}:${normalizeDateToYYYYMMDD(c.vencimento) || c.vencimento}`)
-      .sort()
-      .join('|');
-  }, [pendingDueClients]);
-
-  const handleCloseDueDialog = React.useCallback(() => {
-    setIsDueDialogOpen(false);
-    if (pendingDueSignature) {
-      setLastPromptedDueSignature(pendingDueSignature);
-      if (typeof window !== 'undefined') {
-        try {
-          sessionStorage.setItem('vitrion_dismissed_due_sig', pendingDueSignature);
-        } catch {
-          // ignore storage errors
-        }
-      }
-    }
-  }, [pendingDueSignature]);
-
   // Automatically open DueDateDialog when new pending due clients appear for the logged-in admin
   useEffect(() => {
     if (!user || loggedClient || appMode !== 'admin') return;
-    if (!pendingDueSignature) return;
+    if (pendingDueClients.length === 0) return;
 
-    if (pendingDueSignature !== lastPromptedDueSignature) {
-      setLastPromptedDueSignature(pendingDueSignature);
-      if (typeof window !== 'undefined') {
-        try {
-          sessionStorage.setItem('vitrion_dismissed_due_sig', pendingDueSignature);
-        } catch {
-          // ignore storage errors
-        }
-      }
+    const sig = pendingDueClients
+      .map((c) => `${c.id}:${c.vencimento}`)
+      .sort()
+      .join('|');
+
+    if (sig && sig !== lastPromptedDueSignature) {
+      setLastPromptedDueSignature(sig);
       setIsDueDialogOpen(true);
     }
-  }, [user, loggedClient, appMode, pendingDueSignature, lastPromptedDueSignature]);
+  }, [user, loggedClient, appMode, pendingDueClients, lastPromptedDueSignature]);
 
   const [loginTab, setLoginTab] = useState<'client' | 'admin' | 'pair'>('client');
   const [pairingCodeParam, setPairingCodeParam] = useState('');
@@ -697,13 +666,7 @@ export default function App() {
       setUser(null);
       if (typeof window !== 'undefined') {
         localStorage.removeItem('vitrion_active_admin');
-        try {
-          sessionStorage.removeItem('vitrion_dismissed_due_sig');
-        } catch {
-          // ignore storage errors
-        }
       }
-      setLastPromptedDueSignature('');
       await signOut(auth);
       setAppMode('admin');
     } catch (err) {
@@ -1735,7 +1698,7 @@ export default function App() {
       {/* Due Date Expiration Control Dialog */}
       <DueDateDialog
         isOpen={isDueDialogOpen}
-        onClose={handleCloseDueDialog}
+        onClose={() => setIsDueDialogOpen(false)}
         dueClients={dueClients}
         screens={adminScreens}
         todayStr={todayStr}
