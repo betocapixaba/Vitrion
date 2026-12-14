@@ -120,14 +120,6 @@
           "type": "string",
           "description": "A reference to the registered Client business establishment document ID"
         },
-        "suspended": {
-          "type": "boolean",
-          "description": "Whether display playback is suspended by admin due to due date"
-        },
-        "suspensionImageUrl": {
-          "type": "string",
-          "description": "Image URL or data URL shown on TV when display is suspended"
-        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -156,12 +148,6 @@
         "state": { "type": "string" },
         "cep": { "type": "string" },
         "planId": { "type": "string", "description": "References the acquired plan ID (e.g. plan_1)" },
-        "vencimento": { "type": "string", "description": "Subscription due date in YYYY-MM-DD format" },
-        "dueDecision": { "type": "string", "enum": ["keep", "suspended"], "description": "Admin decision when due date arrives" },
-        "dueDecisionDate": { "type": "string", "description": "Due date YYYY-MM-DD that dueDecision applies to" },
-        "isSuspended": { "type": "boolean", "description": "Whether client TVs are suspended" },
-        "suspensionImageUrl": { "type": "string", "description": "Image URL or data URL shown on client TVs when suspended" },
-        "autoShowOnDueDate": { "type": "boolean", "description": "Whether to automatically show suspensionImageUrl on TVs when vencimento arrives" },
         "orderIndex": { "type": "integer", "description": "Display order index in control panel lists" },
         "ownerId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },

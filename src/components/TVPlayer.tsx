@@ -1,13 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { doc, onSnapshot, updateDoc, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { getLocalTodayYYYYMMDD, normalizeDateToYYYYMMDD } from '../lib/imageUtils';
 import { Screen, Playlist, Asset, PlaylistItem } from '../types';
 import { VitrionLogo } from './VitrionLogo';
 import { 
   Tv, Sparkles, RefreshCw, Layers, Clock, ShieldCheck, 
   Expand, Maximize, CheckCircle2, AlertCircle, Play, Film, AlertTriangle, X,
-  Zap, Power, PauseCircle
+  Zap, Power
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -263,41 +262,8 @@ function isScheduledOff(doc: any, useDefaultFallback: boolean = false): boolean 
 export default function TVPlayer() {
   const [screenId, setScreenId] = useState<string | null>(null);
   const [screenDoc, setScreenDoc] = useState<Screen | null>(null);
-  const [clientIsSuspended, setClientIsSuspended] = useState(false);
-  const [clientSuspensionImageUrl, setClientSuspensionImageUrl] = useState('');
-  const [clientVencimento, setClientVencimento] = useState('');
-  const [clientDueDecision, setClientDueDecision] = useState<'keep' | 'suspended' | null>(null);
-  const [clientDueDecisionDate, setClientDueDecisionDate] = useState('');
-  const [tvTodayStr, setTvTodayStr] = useState<string>(() => getLocalTodayYYYYMMDD());
-  const [globalSuspensionImageUrl, setGlobalSuspensionImageUrl] = useState('');
-  const [suspensionImgError, setSuspensionImgError] = useState(false);
   const [activePlaylistDoc, setActivePlaylistDoc] = useState<any>(null);
   const [isOffBySchedule, setIsOffBySchedule] = useState(false);
-
-  // Refresh local date every minute so 24/7 TVs detect due dates right at midnight
-  useEffect(() => {
-    const id = setInterval(() => {
-      const next = getLocalTodayYYYYMMDD();
-      setTvTodayStr((prev) => (prev !== next ? next : prev));
-    }, 60000);
-    return () => clearInterval(id);
-  }, []);
-
-  const normalizedVencimento = normalizeDateToYYYYMMDD(clientVencimento);
-  const normalizedDueDecisionDate = normalizeDateToYYYYMMDD(clientDueDecisionDate);
-  const isClientDueWithImage = Boolean(
-    normalizedVencimento &&
-    normalizedVencimento <= tvTodayStr &&
-    clientSuspensionImageUrl &&
-    !(clientDueDecision === 'keep' && normalizedDueDecisionDate === normalizedVencimento)
-  );
-  const isExhibitionSuspended = Boolean(screenDoc?.suspended || clientIsSuspended || isClientDueWithImage);
-  const activeSuspensionImage =
-    clientSuspensionImageUrl || screenDoc?.suspensionImageUrl || globalSuspensionImageUrl || '';
-
-  useEffect(() => {
-    setSuspensionImgError(false);
-  }, [activeSuspensionImage]);
 
   useEffect(() => {
     const checkSchedule = () => {
@@ -509,14 +475,14 @@ export default function TVPlayer() {
     const video = videoRef.current;
     if (!video) return;
 
-    if (isOffBySchedule || isExhibitionSuspended) {
-      console.log("Playback paused (schedule off or suspended).");
+    if (isOffBySchedule) {
+      console.log("Weekly Schedule OFF: Pausing loop video immediately.");
       video.pause();
     } else {
-      console.log("Playback active: Starting loop video playback.");
+      console.log("Weekly Schedule ON: Starting loop video playback.");
       video.play().catch((err) => console.warn("Watchdog error playing video on schedule active:", err));
     }
-  }, [isOffBySchedule, isExhibitionSuspended, activeAsset]);
+  }, [isOffBySchedule, activeAsset]);
 
   // Video playback watchdog (runs every 4 seconds to catch crashes/pauses in under 5 seconds)
   useEffect(() => {
@@ -525,7 +491,7 @@ export default function TVPlayer() {
 
     const checkVideoPlayback = () => {
       const video = videoRef.current;
-      if (!video || isOffBySchedule || isExhibitionSuspended) return;
+      if (!video || isOffBySchedule) return;
 
       // Ensure loop and playsInline are always active
       if (!video.loop) video.loop = true;
@@ -556,7 +522,7 @@ export default function TVPlayer() {
 
     const intervalId = setInterval(checkVideoPlayback, 4000);
     return () => clearInterval(intervalId);
-  }, [isOffBySchedule, isExhibitionSuspended, activeAsset]);
+  }, [isOffBySchedule, activeAsset]);
 
   // Initialization: check localstorage and cookies for paired credentials, or create a brand new unauthenticated screen code
   useEffect(() => {
@@ -756,9 +722,6 @@ export default function TVPlayer() {
           contentId: data.contentId || '',
           pairedAt: data.pairedAt,
           ownerId: data.ownerId || '',
-          clientId: data.clientId || '',
-          suspended: Boolean(data.suspended),
-          suspensionImageUrl: data.suspensionImageUrl || '',
           createdAt: data.createdAt,
           updatedAt: data.updatedAt,
           schedule: data.schedule,
@@ -773,64 +736,6 @@ export default function TVPlayer() {
 
     return () => unsubscribe();
   }, [screenId]);
-
-  // Listen to client suspension status and suspension image if linked to a client
-  useEffect(() => {
-    const cid = screenDoc?.clientId;
-    if (!cid) {
-      setClientIsSuspended(false);
-      setClientSuspensionImageUrl('');
-      setClientVencimento('');
-      setClientDueDecision(null);
-      setClientDueDecisionDate('');
-      return;
-    }
-
-    const clientRef = doc(db, 'clients', cid);
-    const unsubClient = onSnapshot(
-      clientRef,
-      (snap) => {
-        if (snap.exists()) {
-          const d = snap.data();
-          setClientIsSuspended(Boolean(d?.isSuspended));
-          setClientSuspensionImageUrl(d?.suspensionImageUrl || '');
-          setClientVencimento(d?.vencimento || '');
-          setClientDueDecision(d?.dueDecision || null);
-          setClientDueDecisionDate(d?.dueDecisionDate || '');
-        } else {
-          setClientIsSuspended(false);
-          setClientSuspensionImageUrl('');
-          setClientVencimento('');
-          setClientDueDecision(null);
-          setClientDueDecisionDate('');
-        }
-      },
-      (err) => {
-        console.warn("Erro ao verificar status de suspensão do cliente no player:", err);
-      }
-    );
-    return () => unsubClient();
-  }, [screenDoc?.clientId]);
-
-  // Listen to global default suspension image fallback when suspended
-  useEffect(() => {
-    if (!isExhibitionSuspended) return;
-
-    const unsubGlobal = onSnapshot(
-      doc(db, 'admin_settings', 'suspension_media'),
-      (snap) => {
-        if (snap.exists()) {
-          setGlobalSuspensionImageUrl(snap.data()?.imageUrl || '');
-        } else {
-          setGlobalSuspensionImageUrl('');
-        }
-      },
-      (err) => {
-        console.warn("Erro ao carregar imagem global de suspensão:", err);
-      }
-    );
-    return () => unsubGlobal();
-  }, [isExhibitionSuspended]);
 
   // Synchronize Content based on Screen doc settings
   useEffect(() => {
@@ -905,7 +810,7 @@ export default function TVPlayer() {
   // Loop timer for Playlist sequences
   useEffect(() => {
     if (playlistItems.length === 0) return;
-    if (isOffBySchedule || isExhibitionSuspended) return;
+    if (isOffBySchedule) return;
 
     const activeItem = playlistItems[playlistIndex];
     if (!activeItem) {
@@ -922,7 +827,7 @@ export default function TVPlayer() {
     }, itemDurationMs);
 
     return () => clearTimeout(timeoutId);
-  }, [playlistItems, playlistIndex, isOffBySchedule, isExhibitionSuspended]);
+  }, [playlistItems, playlistIndex, isOffBySchedule]);
 
   // Toggle Fullscreen view helper
   const handleToggleFullscreen = () => {
@@ -1276,7 +1181,7 @@ export default function TVPlayer() {
         className="pointer-events-none absolute w-px h-px opacity-[0.01]"
         style={{ left: '-10px', top: '-10px', width: '1px', height: '1px' }}
       />
-      {isOffBySchedule && !isExhibitionSuspended && (
+      {isOffBySchedule && (
         <div 
           className="absolute inset-0 bg-black z-50 animate-fade-in" 
           id="tv-player-schedule-black-screen"
@@ -1284,43 +1189,7 @@ export default function TVPlayer() {
       )}
       {/* Absolute fullscreen media host */}
       <AnimatePresence mode="wait">
-        {isExhibitionSuspended ? (
-          <motion.div
-            key="suspended"
-            id="tv-player-suspended-screen"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="absolute inset-0 bg-black flex flex-col items-center justify-center text-center select-none z-40"
-          >
-            {activeSuspensionImage && !suspensionImgError ? (
-              <img
-                src={activeSuspensionImage}
-                alt="Aviso de exibição suspensa"
-                className="w-full h-full object-contain bg-black"
-                referrerPolicy="no-referrer"
-                onError={() => setSuspensionImgError(true)}
-              />
-            ) : (
-              <div className="space-y-4 flex flex-col items-center max-w-md p-8">
-                <div className="w-14 h-14 rounded-full border border-rose-500/30 bg-rose-950/30 flex items-center justify-center text-rose-400">
-                  <PauseCircle className="w-7 h-7" />
-                </div>
-                <div className="space-y-1.5">
-                  <span className="text-[10px] bg-rose-500/10 border border-rose-500/20 text-rose-300 px-2.5 py-0.5 rounded font-bold font-mono uppercase tracking-wider inline-block">
-                    Exibição Suspensa
-                  </span>
-                  <h4 className="text-sm font-bold text-slate-200 tracking-wide">
-                    Transmissão Temporariamente Interrompida
-                  </h4>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    A exibição desta tela foi suspensa pelo administrador na data de vencimento. Entre em contato com o suporte para reativação.
-                  </p>
-                </div>
-              </div>
-            )}
-          </motion.div>
-        ) : screenDoc.contentType === 'standby' ? (
+        {screenDoc.contentType === 'standby' ? (
           <motion.div 
             key="standby"
             initial={{ opacity: 0 }}
@@ -1428,7 +1297,7 @@ export default function TVPlayer() {
             {activeAsset.type === 'video' && (
               <div 
                 className="w-full h-full relative bg-black" 
-                style={{ display: isOffBySchedule || isExhibitionSuspended ? 'none' : 'block' }}
+                style={{ display: isOffBySchedule ? 'none' : 'block' }}
               >
                 <video 
                   ref={videoRef}

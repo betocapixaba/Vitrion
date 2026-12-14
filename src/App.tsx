@@ -4,7 +4,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInAnonymously, signOut, User, signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
-import { collection, query, where, getDocs, onSnapshot, doc, getDoc, setDoc, updateDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { collection, query, where, getDocs, onSnapshot, doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db, logAdminAction } from './lib/firebase';
 import MediaManager from './components/MediaManager';
 import PlaylistManager from './components/PlaylistManager';
@@ -15,17 +15,15 @@ import ClientPortal from './components/ClientPortal';
 import PlanManager from './components/PlanManager';
 import ClientSelfRegistration from './components/ClientSelfRegistration';
 import AdminHistoryManager from './components/AdminHistoryManager';
-import DueDateDialog from './components/DueDateDialog';
 import { VitrionLogo } from './components/VitrionLogo';
 // @ts-ignore
 import vitrionLogoOficial from './assets/images/vitrion_logo_oficial.png';
-import { getLocalTodayYYYYMMDD, normalizeDateToYYYYMMDD } from './lib/imageUtils';
-import { Client, Screen } from './types';
+import { Client } from './types';
 import { 
   Tv, Layers, LogOut, ShieldCheck, HelpCircle, Eye,
   Loader2, BadgeHelp, CheckCircle2, UserCheck, LayoutGrid, 
   Menu, Info, ExternalLink, Monitor, Key, User as UserIcon,
-  ShieldAlert, Sparkles, EyeOff, DollarSign, CalendarClock
+  ShieldAlert, Sparkles, EyeOff, DollarSign
 } from 'lucide-react';
 
 export default function App() {
@@ -66,33 +64,10 @@ export default function App() {
   // Displays counters state for "Sincronizador Múltiplo de Displays"
   const [totalDisplays, setTotalDisplays] = useState(0);
   const [activeDisplays, setActiveDisplays] = useState(0);
-  const [adminScreens, setAdminScreens] = useState<Screen[]>([]);
-  const [adminClients, setAdminClients] = useState<Client[]>([]);
-  const [todayStr, setTodayStr] = useState<string>(() => getLocalTodayYYYYMMDD());
-  const [isDueDialogOpen, setIsDueDialogOpen] = useState(false);
-  const [lastPromptedDueSignature, setLastPromptedDueSignature] = useState('');
-  const [processingDueClientId, setProcessingDueClientId] = useState<string | null>(null);
-  const [defaultSuspensionImageUrl, setDefaultSuspensionImageUrl] = useState('');
-
-  // Refresh local date every minute so midnight transitions trigger due-date checks automatically
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const next = getLocalTodayYYYYMMDD();
-      setTodayStr((prev) => (prev !== next ? next : prev));
-    }, 60000);
-    return () => clearInterval(interval);
-  }, []);
 
   // Synchronized Displays dynamic listeners for administrator dashboard
   useEffect(() => {
-    if (!user) {
-      setAdminScreens([]);
-      setAdminClients([]);
-      setDefaultSuspensionImageUrl('');
-      setIsDueDialogOpen(false);
-      setLastPromptedDueSignature('');
-      return;
-    }
+    if (!user) return;
 
     // Auto-sync active admin state to localStorage for sub-components
     if (typeof window !== 'undefined') {
@@ -108,279 +83,23 @@ export default function App() {
     }
 
     const screensCol = collection(db, 'screens');
-    const unsubScreens = onSnapshot(screensCol, (snapshot) => {
+    const unsubscribe = onSnapshot(screensCol, (snapshot) => {
       let total = 0;
       let active = 0;
-      const list: Screen[] = [];
       snapshot.forEach((docSnap) => {
         const d = docSnap.data();
         total++;
         if (d.status === 'online') {
           active++;
         }
-        list.push({ id: docSnap.id, ...d } as Screen);
       });
       setTotalDisplays(total);
       setActiveDisplays(active);
-      setAdminScreens(list);
     }, (err) => {
       console.warn("Error streaming screens for global synchronization counter:", err);
     });
-
-    const clientsCol = collection(db, 'clients');
-    const unsubClients = onSnapshot(clientsCol, (snapshot) => {
-      const list: Client[] = [];
-      snapshot.forEach((docSnap) => {
-        list.push({ id: docSnap.id, ...docSnap.data() } as Client);
-      });
-      list.sort((a, b) => (a.vencimento || '9999-12-31').localeCompare(b.vencimento || '9999-12-31'));
-      setAdminClients(list);
-    }, (err) => {
-      console.warn("Error streaming clients for due-date monitoring:", err);
-    });
-
-    const unsubSuspensionSettings = onSnapshot(
-      doc(db, 'admin_settings', 'suspension_media'),
-      (snap) => {
-        if (snap.exists()) {
-          setDefaultSuspensionImageUrl(snap.data()?.imageUrl || '');
-        } else {
-          setDefaultSuspensionImageUrl('');
-        }
-      },
-      (err) => {
-        console.warn("Error streaming default suspension image:", err);
-      }
-    );
-
-    return () => {
-      unsubScreens();
-      unsubClients();
-      unsubSuspensionSettings();
-    };
+    return () => unsubscribe();
   }, [user]);
-
-  // Compute clients that reached or passed their due date
-  const dueClients = React.useMemo(() => {
-    return adminClients.filter((client) => {
-      const normVenc = normalizeDateToYYYYMMDD(client.vencimento);
-      if (!normVenc) return false;
-      return normVenc <= todayStr;
-    });
-  }, [adminClients, todayStr]);
-
-  const pendingDueClients = React.useMemo(() => {
-    return dueClients.filter((client) => {
-      const normVenc = normalizeDateToYYYYMMDD(client.vencimento);
-      const normDecisionDate = normalizeDateToYYYYMMDD(client.dueDecisionDate);
-      return normDecisionDate !== normVenc && !client.isSuspended;
-    });
-  }, [dueClients]);
-
-
-  const handleKeepExhibition = async (client: Client) => {
-    setProcessingDueClientId(client.id);
-    try {
-      const normVenc = normalizeDateToYYYYMMDD(client.vencimento) || todayStr;
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'clients', client.id), {
-        dueDecision: 'keep',
-        dueDecisionDate: normVenc,
-        isSuspended: false,
-        updatedAt: serverTimestamp(),
-      });
-
-      const clientScreens = adminScreens.filter((s) => s.clientId === client.id);
-      for (const scr of clientScreens) {
-        batch.update(doc(db, 'screens', scr.id), {
-          suspended: false,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-
-      await logAdminAction(
-        'DUE_DATE_KEEP',
-        `Cliente: ${client.establishmentName}`,
-        `Manteve ${clientScreens.length} TV(s) em exibição após vencimento (${client.vencimento || todayStr}).`
-      );
-    } catch (err) {
-      console.error('Erro ao manter TVs em exibição:', err);
-    } finally {
-      setProcessingDueClientId(null);
-    }
-  };
-
-  const handleSuspendExhibition = async (client: Client, suspensionImageUrl: string) => {
-    setProcessingDueClientId(client.id);
-    try {
-      const normVenc = normalizeDateToYYYYMMDD(client.vencimento) || todayStr;
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'clients', client.id), {
-        dueDecision: 'suspended',
-        dueDecisionDate: normVenc,
-        isSuspended: true,
-        suspensionImageUrl,
-        updatedAt: serverTimestamp(),
-      });
-
-      const clientScreens = adminScreens.filter((s) => s.clientId === client.id);
-      for (const scr of clientScreens) {
-        batch.update(doc(db, 'screens', scr.id), {
-          suspended: true,
-          suspensionImageUrl,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-
-      if (suspensionImageUrl) {
-        await setDoc(
-          doc(db, 'admin_settings', 'suspension_media'),
-          {
-            imageUrl: suspensionImageUrl,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
-
-      await logAdminAction(
-        'DUE_DATE_SUSPEND',
-        `Cliente: ${client.establishmentName}`,
-        `Suspendeu a exibição de ${clientScreens.length} TV(s) por vencimento (${client.vencimento || todayStr})${suspensionImageUrl ? ' com imagem de aviso configurada' : ''}.`
-      );
-    } catch (err) {
-      console.error('Erro ao suspender exibição das TVs:', err);
-    } finally {
-      setProcessingDueClientId(null);
-    }
-  };
-
-  const handleRenewOneMonth = async (client: Client) => {
-    setProcessingDueClientId(client.id);
-    try {
-      const normVenc = normalizeDateToYYYYMMDD(client.vencimento);
-      const baseStr = normVenc && normVenc > todayStr ? normVenc : todayStr;
-      const [y, m, d] = baseStr.split('-').map(Number);
-      const nextMonthIdx = (m || 1); // 0-indexed next month = current 1-indexed month
-      const targetYear = y + Math.floor(nextMonthIdx / 12);
-      const targetMonthZero = nextMonthIdx % 12;
-      const maxDaysInTarget = new Date(targetYear, targetMonthZero + 1, 0).getDate();
-      const clampedDay = Math.min(d || 1, maxDaysInTarget);
-      const nextVencimento = `${targetYear}-${String(targetMonthZero + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
-
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'clients', client.id), {
-        vencimento: nextVencimento,
-        dueDecision: null,
-        dueDecisionDate: '',
-        isSuspended: false,
-        updatedAt: serverTimestamp(),
-      });
-
-      const clientScreens = adminScreens.filter((s) => s.clientId === client.id);
-      for (const scr of clientScreens) {
-        batch.update(doc(db, 'screens', scr.id), {
-          suspended: false,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-
-      await logAdminAction(
-        'DUE_DATE_RENEW',
-        `Cliente: ${client.establishmentName}`,
-        `Renovou vencimento para ${nextVencimento} e manteve/reativou ${clientScreens.length} TV(s).`
-      );
-    } catch (err) {
-      console.error('Erro ao renovar vencimento:', err);
-    } finally {
-      setProcessingDueClientId(null);
-    }
-  };
-
-  const handleKeepAllPending = async () => {
-    if (pendingDueClients.length === 0) return;
-    setProcessingDueClientId('__ALL__');
-    try {
-      const batch = writeBatch(db);
-      for (const client of pendingDueClients) {
-        const normVenc = normalizeDateToYYYYMMDD(client.vencimento) || todayStr;
-        batch.update(doc(db, 'clients', client.id), {
-          dueDecision: 'keep',
-          dueDecisionDate: normVenc,
-          isSuspended: false,
-          updatedAt: serverTimestamp(),
-        });
-        const clientScreens = adminScreens.filter((s) => s.clientId === client.id);
-        for (const scr of clientScreens) {
-          batch.update(doc(db, 'screens', scr.id), {
-            suspended: false,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-      await batch.commit();
-      await logAdminAction(
-        'DUE_DATE_KEEP_ALL',
-        `Lote (${pendingDueClients.length} clientes)`,
-        `Manteve as TVs em exibição para todos os clientes pendentes no vencimento.`
-      );
-    } catch (err) {
-      console.error('Erro ao manter todas as TVs em exibição:', err);
-    } finally {
-      setProcessingDueClientId(null);
-    }
-  };
-
-  const handleSuspendAllPending = async (suspensionImageUrl: string) => {
-    if (pendingDueClients.length === 0) return;
-    setProcessingDueClientId('__ALL__');
-    try {
-      const batch = writeBatch(db);
-      for (const client of pendingDueClients) {
-        const normVenc = normalizeDateToYYYYMMDD(client.vencimento) || todayStr;
-        batch.update(doc(db, 'clients', client.id), {
-          dueDecision: 'suspended',
-          dueDecisionDate: normVenc,
-          isSuspended: true,
-          suspensionImageUrl,
-          updatedAt: serverTimestamp(),
-        });
-        const clientScreens = adminScreens.filter((s) => s.clientId === client.id);
-        for (const scr of clientScreens) {
-          batch.update(doc(db, 'screens', scr.id), {
-            suspended: true,
-            suspensionImageUrl,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-      await batch.commit();
-
-      if (suspensionImageUrl) {
-        await setDoc(
-          doc(db, 'admin_settings', 'suspension_media'),
-          {
-            imageUrl: suspensionImageUrl,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
-
-      await logAdminAction(
-        'DUE_DATE_SUSPEND_ALL',
-        `Lote (${pendingDueClients.length} clientes)`,
-        `Suspendeu a exibição das TVs para todos os clientes pendentes no vencimento${suspensionImageUrl ? ' com imagem de aviso configurada' : ''}.`
-      );
-    } catch (err) {
-      console.error('Erro ao suspender todas as TVs:', err);
-    } finally {
-      setProcessingDueClientId(null);
-    }
-  };
 
   const [appMode, setAppMode] = useState<'admin' | 'player'>(() => {
     if (typeof window !== 'undefined') {
@@ -418,22 +137,6 @@ export default function App() {
     }
     return null;
   });
-
-  // Automatically open DueDateDialog when new pending due clients appear for the logged-in admin
-  useEffect(() => {
-    if (!user || loggedClient || appMode !== 'admin') return;
-    if (pendingDueClients.length === 0) return;
-
-    const sig = pendingDueClients
-      .map((c) => `${c.id}:${c.vencimento}`)
-      .sort()
-      .join('|');
-
-    if (sig && sig !== lastPromptedDueSignature) {
-      setLastPromptedDueSignature(sig);
-      setIsDueDialogOpen(true);
-    }
-  }, [user, loggedClient, appMode, pendingDueClients, lastPromptedDueSignature]);
 
   const [loginTab, setLoginTab] = useState<'client' | 'admin' | 'pair'>('client');
   const [pairingCodeParam, setPairingCodeParam] = useState('');
@@ -1527,22 +1230,7 @@ export default function App() {
             <VitrionLogo variant="badge" theme="dark" size="xs" />
           </div>
 
-          <div className="flex items-center gap-2.5">
-            {dueClients.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setIsDueDialogOpen(true)}
-                className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer border transition ${
-                  pendingDueClients.length > 0
-                    ? 'bg-amber-500/20 border-amber-400/40 text-amber-300 animate-pulse'
-                    : 'bg-slate-800 border-slate-700 text-slate-200'
-                }`}
-                title="Gerenciar Vencimentos de TVs"
-              >
-                <CalendarClock className="w-3.5 h-3.5" />
-                <span>{dueClients.length}</span>
-              </button>
-            )}
+          <div className="flex items-center gap-3">
             {user?.photoURL && (
               <img 
                 src={user.photoURL} 
@@ -1640,29 +1328,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            {dueClients.length > 0 && (
-              <button
-                type="button"
-                id="btn-open-due-date-dialog"
-                onClick={() => setIsDueDialogOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer border ${
-                  pendingDueClients.length > 0
-                    ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900 shadow-xs animate-pulse'
-                    : dueClients.some((c) => c.isSuspended)
-                      ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-800'
-                      : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
-                }`}
-                title="Abrir caixa de diálogo de controle de vencimentos"
-              >
-                <CalendarClock className="w-3.5 h-3.5" />
-                <span>
-                  {pendingDueClients.length > 0
-                    ? `${pendingDueClients.length} Vencimento${pendingDueClients.length > 1 ? 's' : ''} Pendente${pendingDueClients.length > 1 ? 's' : ''}`
-                    : `Vencimentos (${dueClients.length})`}
-                </span>
-              </button>
-            )}
+          <div className="flex items-center gap-3">
             <button
               onClick={() => {
                 // Open a helper guide instructing testing
@@ -1694,22 +1360,6 @@ export default function App() {
         </div>
 
       </div>
-
-      {/* Due Date Expiration Control Dialog */}
-      <DueDateDialog
-        isOpen={isDueDialogOpen}
-        onClose={() => setIsDueDialogOpen(false)}
-        dueClients={dueClients}
-        screens={adminScreens}
-        todayStr={todayStr}
-        defaultSuspensionImageUrl={defaultSuspensionImageUrl}
-        onKeepExhibition={handleKeepExhibition}
-        onSuspendExhibition={handleSuspendExhibition}
-        onRenewOneMonth={handleRenewOneMonth}
-        onKeepAllPending={handleKeepAllPending}
-        onSuspendAllPending={handleSuspendAllPending}
-        processingClientId={processingDueClientId}
-      />
     </div>
   );
 }
